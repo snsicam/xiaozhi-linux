@@ -50,12 +50,16 @@ IPC 实现是 `ipc_udp.c/cpp`，**全部绑定 127.0.0.1**，单机进程间通�
 
 1. **设备标识**：`uuid.cpp` 遍历 `/sys/class/net/`，优先取 `wlan*`（否则取第一个网卡）的 MAC 作 `Device-Id`；
    `Client-Id` 是 UUID，首次生成后存 `/etc/xiaozhi.cfg`（`CFG_FILE`）。
-2. **激活**：`http.cpp` 用 libcurl POST `https://api.tenclass.net/xiaozhi/ota/`，
+2. **激活**：`http.cpp` 用 libcurl POST（URL 来自 `server_config.json` 的 `ota_url` 字段，默认 `https://api.tenclass.net/xiaozhi/ota/`），
    带 `Device-Id` / `Content-Type` / `Accept-Language`。响应里有 `activation.code` 表示未激活（返回 1），
    没有 `activation` 字段表示已激活（返回 0）。`main()` 里 `while (0 != active_device(...)) sleep(5);` 轮询，
    激活码通过 `send_stt()` 推给 GUI 显示。
-3. **WebSocket**：`websocket_client.cpp`，websocketpp(`asio_tls_client`) + OpenSSL，
-   连 `wss://api.tenclass.net:443/xiaozhi/v1/`，握手头 `Authorization / Protocol-Version:1 / Device-Id / Client-Id`。
+3. **WebSocket**：`websocket_client.cpp`，websocketpp(`asio_tls_client`) + OpenSSL。
+   **服务器地址 / OTA / 提示词改为从配置文件读取（不再硬编码）**：`main()` 启动时读 `/opt/xiaozhi-linux/server_config.json`
+   （可用环境变量 `XZ_SERVER_CONFIG` 指定路径），字段 `hostname / port / path` 拼成 `wss://hostname:port/path`，
+   `ota_url` 为激活/OTA 地址，`prompt` 为发给服务端的设备系统提示词（`hello` 消息携带）；
+   **若文件不存在则自动生成默认配置**（`api.tenclass.net:443/xiaozhi/v1/` + 默认 OTA/提示词）。修改该文件后重启 `control_center` 即可切换服务器/提示词。
+   握手头 `Authorization / Protocol-Version:1 / Device-Id / Client-Id`。
    `on_open` 发 `hello`（`format=opus, sample_rate=16000, channels=1, frame_duration=60`）。
    `on_tls_init` 里 `set_verify_mode(verify_peer)` 和 `load_verify_file` **都被注释掉了 → 实际不校验证书**（正好适合无 CA 的板子）。
 4. **状态机**（`control_center.cpp`）：

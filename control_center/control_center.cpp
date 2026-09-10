@@ -30,6 +30,7 @@
 
 #include <iostream>
 #include <fstream>
+#include <cstdlib>
 #include <vector>
 #include <algorithm>
 #include <dirent.h>
@@ -477,8 +478,63 @@ int main(int argc, char **argv)
     g_ipc_ep_audio = ipc_endpoint_create_udp(AUDIO_PORT_UP, AUDIO_PORT_DOWN, process_opus_data_uploaded, NULL);
     g_ipc_ep_ui = ipc_endpoint_create_udp(UI_PORT_UP, UI_PORT_DOWN, process_ui_data, NULL);
 
+    // ===== 服务器 / OTA / 提示词 配置读取（从配置文件，缺失则生成默认）=====
+    // 可用环境变量 XZ_SERVER_CONFIG 指定配置文件路径，默认 /opt/xiaozhi-linux/server_config.json
+    const char *server_cfg_path = getenv("XZ_SERVER_CONFIG");
+    if (!server_cfg_path || !server_cfg_path[0])
+        server_cfg_path = "/opt/xiaozhi-linux/server_config.json";
+
+    // 代码内兜底默认值（配置文件缺失或字段为空时使用）
+    std::string cfg_hostname = "api.tenclass.net";
+    std::string cfg_port     = "443";
+    std::string cfg_path     = "/xiaozhi/v1/";
+    std::string cfg_ota_url  = "https://api.tenclass.net/xiaozhi/ota/";
+    std::string cfg_prompt   = "你是一个运行在嵌入式设备上的智能语音助手，请用简洁、友好的中文回答用户的问题。";
+
+    std::ifstream server_cfg_fs(server_cfg_path);
+    if (server_cfg_fs.is_open()) {
+        try {
+            json server_cfg;
+            server_cfg_fs >> server_cfg;
+            if (server_cfg.contains("hostname") && !server_cfg["hostname"].get<std::string>().empty())
+                cfg_hostname = server_cfg["hostname"].get<std::string>();
+            if (server_cfg.contains("port") && !server_cfg["port"].get<std::string>().empty())
+                cfg_port = server_cfg["port"].get<std::string>();
+            if (server_cfg.contains("path") && !server_cfg["path"].get<std::string>().empty())
+                cfg_path = server_cfg["path"].get<std::string>();
+            if (server_cfg.contains("ota_url") && !server_cfg["ota_url"].get<std::string>().empty())
+                cfg_ota_url = server_cfg["ota_url"].get<std::string>();
+            if (server_cfg.contains("prompt"))
+                cfg_prompt = server_cfg["prompt"].get<std::string>();
+            std::cout << ">>> 已从 " << server_cfg_path << " 读取服务器配置: wss://"
+                      << cfg_hostname << ":" << cfg_port << cfg_path << std::endl;
+        } catch (std::exception &e) {
+            std::cerr << "!!! 解析服务器配置失败(" << e.what() << ")，使用内置默认值" << std::endl;
+        }
+        server_cfg_fs.close();
+    } else {
+        // 首次运行：生成默认配置文件，方便后续修改后重启生效
+        json def_cfg = {
+            {"hostname", cfg_hostname},
+            {"port",     cfg_port},
+            {"path",     cfg_path},
+            {"ota_url",  cfg_ota_url},
+            {"prompt",   cfg_prompt}
+        };
+        std::ofstream server_cfg_out(server_cfg_path);
+        if (server_cfg_out.is_open()) {
+            server_cfg_out << def_cfg.dump(4) << std::endl;
+            server_cfg_out.close();
+            std::cout << ">>> 已生成默认配置: " << server_cfg_path << std::endl;
+            std::cout << ">>> 默认连接: wss://" << cfg_hostname << ":" << cfg_port << cfg_path << std::endl;
+            std::cout << ">>> 修改该文件并重启 control_center 即可切换服务器/提示词" << std::endl;
+        } else {
+            std::cerr << "!!! 无法写入默认配置 " << server_cfg_path << "，使用内置默认值" << std::endl;
+        }
+    }
+
     http_data_t http_data;
-    http_data.url = "https://api.tenclass.net/xiaozhi/ota/";
+    http_data.url = cfg_ota_url;
 
     // 替换 http_data.post 中的 uuid
     std::ostringstream post_stream;
@@ -532,6 +588,9 @@ int main(int argc, char **argv)
     send_stt("设备已经激活");
 
     websocket_data_t ws_data;
+    ws_data.hostname = cfg_hostname;
+    ws_data.port     = cfg_port;
+    ws_data.path     = cfg_path;
 
     // 替换 ws_data.headers 中的 Device-Id 和 Client-Id
     std::ostringstream ws_headers_stream;
@@ -545,22 +604,21 @@ int main(int argc, char **argv)
     )";
     ws_data.headers = ws_headers_stream.str();
 
-    ws_data.hello = R"(
-        {
-            "type": "hello",
-            "version": 1,
-            "transport": "websocket",
-            "audio_params": {
-                "format": "opus",
-                "sample_rate": 24000,
-                "channels": 1,
-                "frame_duration": 60
-            }
-        })";
+    json hello_json = {
+        {"type", "hello"},
+        {"version", 1},
+        {"transport", "websocket"},
+        {"audio_params", {
+            {"format", "opus"},
+            {"sample_rate", 24000},
+            {"channels", 1},
+            {"frame_duration", 60}
+        }}
+    };
+    if (!cfg_prompt.empty())
+        hello_json["prompt"] = cfg_prompt;
+    ws_data.hello = hello_json.dump();
 
-    ws_data.hostname = "api.tenclass.net";
-    ws_data.port = "443";
-    ws_data.path = "/xiaozhi/v1/";    
 
     websocket_set_callbacks(process_opus_data_downloaded, process_txt_data_downloaded, &ws_data);
     websocket_start();
