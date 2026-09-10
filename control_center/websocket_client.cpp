@@ -57,6 +57,8 @@ static ws_recv_callback_t g_ws_recv_bin_cb;
 static ws_recv_callback_t g_ws_recv_txt_cb;
 static volatile int g_iHasShaked = 0;
 static volatile int g_iHasConnected = 0;
+/* 连接线程结束后置 1，由 main() 循环负责重连（避免在线程里递归重连/delete 悬空指针） */
+static volatile int g_need_reconnect = 0;
 /**
  * 处理接收到的消息
  * 
@@ -378,12 +380,26 @@ static void *websocket_thread(void *arg) {
          // 启动ASIO io_service运行循环
          c->run();
          c->stop();
-         delete c;
          std::cout<<"exit from websocket_thread"<<std::endl;
-         websocket_start();
      } catch (websocketpp::exception const & e) {
-         std::cout << "exit hear!" << e.what() << "exit here!!" << std::endl;
+         std::cout << "websocketpp exception: " << e.what() << std::endl;
+     } catch (const std::exception& e) {
+         /* 关键：boost::system::system_error 不是 websocketpp::exception 的子类，
+          * 只 catch 前者会漏掉它 -> 异常逃出线程函数 -> std::terminate 直接杀进程。
+          * 实测崩溃信息: terminate called after throwing 'boost::wrapexcept<boost::system::system_error>' */
+         std::cout << "std exception in websocket_thread: " << e.what() << std::endl;
+     } catch (...) {
+         std::cout << "unknown exception in websocket_thread" << std::endl;
      }
+
+    /* 注意：这里不再 delete c / 递归 websocket_start()。
+     * 原实现 delete 后 g_p_ws_client 变悬空指针，发送线程可能正在用它 -> 崩溃；
+     * 递归重连也会不断泄漏 client 对象。
+     * 改为：标记断开，由 main() 的循环负责重连（见 control_center.cpp）。 */
+    g_iHasConnected = 0;
+    g_iHasShaked = 0;
+    g_need_reconnect = 1;
+    return NULL;
 }
 
 /**
@@ -406,7 +422,10 @@ int websocket_send_binary(const char *data, int size) {
             c->send(hdl, data, size, websocketpp::frame::opcode::binary);
         } catch (websocketpp::exception const & e) {
             std::cout << "exit in websocket_send_binary: " << e.what() << std::endl;
-            websocket_connect(c);
+        } catch (const std::exception& e) {
+            std::cout << "websocket_send_binary std exception: " << e.what() << std::endl;
+        } catch (...) {
+            std::cout << "websocket_send_binary unknown exception" << std::endl;
         }
     }
     return 0;
@@ -429,7 +448,10 @@ int websocket_send_text(const char *data, int size) {
             c->send(hdl, data, size, websocketpp::frame::opcode::text);
         } catch (websocketpp::exception const & e) {
             std::cout << "exit in websocket_send_text: " << e.what() << std::endl;
-            websocket_connect(c);
+        } catch (const std::exception& e) {
+            std::cout << "websocket_send_text std exception: " << e.what() << std::endl;
+        } catch (...) {
+            std::cout << "websocket_send_text unknown exception" << std::endl;
         }
         g_iHasShaked = 1;
     }
@@ -457,6 +479,11 @@ int websocket_set_callbacks(ws_recv_callback_t bin_cb, ws_recv_callback_t txt_cb
  * @return 返回值
  */
 int websocket_start() {
+    // 若上一次的 client 已随线程结束，先释放，避免泄漏
+    if (g_p_ws_client) {
+        delete g_p_ws_client;
+        g_p_ws_client = NULL;
+    }
     g_p_ws_client = new client();
     // 创建并启动线程 websocket_thread
     std::thread ws_thread(websocket_thread, g_p_ws_client);
@@ -465,4 +492,25 @@ int websocket_start() {
     ws_thread.detach();
 
     return 0;
+}
+
+/**
+ * 连接线程是否已结束、需要重连
+ *
+ * @return 1-需要重连, 0-不需要
+ */
+int websocket_need_reconnect(void) {
+    return g_need_reconnect;
+}
+
+/**
+ * 执行重连（由 main 循环调用）
+ *
+ * @return 返回值
+ */
+int websocket_reconnect(void) {
+    g_need_reconnect = 0;
+    std::cout << ">>> 重新连接 WebSocket..." << std::endl;
+    std::cout.flush();
+    return websocket_start();
 }

@@ -255,10 +255,13 @@ int pcm2opus(unsigned char* pcmdata, int pcmsize, unsigned char* opusdata, int* 
 }
 
 int opus2pcm(unsigned char* opusdata, int opussize, unsigned char* pcmdata, int *pcmsize) {
-    // 计算最大可能的 PCM 数据大小
-    int maxFrameSize = 480; // Opus 最大帧大小为 120 ms，假设 48 kHz 采样率
-    int maxPcmSize = maxFrameSize * g_opus_decoder.inputChannels * sizeof(opus_int16);
-    std::vector<opus_int16> pcmFrame(maxPcmSize);
+    // 计算最大可能的 PCM 数据大小。
+    // 【重要】maxFrameSize = 每通道样本数，必须按解码器实际输入采样率算：
+    //   原代码写死 480，靠 480*sizeof(int16)=960 恰好等于 16000Hz/60ms 的 960 样本；
+    //   服务端要求 24000Hz 时需要 24000*60/1000=1440 样本 -> 报 "buffer too small"。
+    int maxFrameSize = g_opus_decoder.inputSampleRate * g_opus_decoder.duration_ms / 1000;
+    if (maxFrameSize <= 0) maxFrameSize = 1440;   // 兜底
+    std::vector<opus_int16> pcmFrame(maxFrameSize * g_opus_decoder.inputChannels);
 
     // 计算目标 PCM 数据大小
     int targetFrameSize = g_opus_decoder.outputSampleRate * g_opus_decoder.duration_ms / 1000;
@@ -273,7 +276,8 @@ int opus2pcm(unsigned char* opusdata, int opussize, unsigned char* pcmdata, int 
         size_t frameSize = std::min(static_cast<size_t>(maxFrameSize * sizeof(opus_int16) * g_opus_decoder.inputChannels), static_cast<size_t>(opussize - totalBytesRead));
 
         // 解码 Opus 帧
-        int decodedSamples = opus_decode(g_opus_decoder.decoder, opusdata + totalBytesRead, frameSize, pcmFrame.data(), maxPcmSize, 0);
+        // 第 5 个参数是"每通道样本数上限"，传 maxFrameSize（不是字节数）
+        int decodedSamples = opus_decode(g_opus_decoder.decoder, opusdata + totalBytesRead, frameSize, pcmFrame.data(), maxFrameSize, 0);
         if (decodedSamples < 0) {
             std::cerr << "帧 " << totalBytesRead / frameSize + 1 << " 解码失败: " << opus_strerror(decodedSamples) << std::endl;
             return -1;

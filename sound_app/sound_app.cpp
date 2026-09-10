@@ -74,7 +74,9 @@ void record_callback(unsigned char *buffer, size_t size, void *user_data) {
         snd_pcm_format_t inputFormat;
     
         get_actual_record_settings(&inputSampleRate, &inputChannels, &inputFormat);
-        init_opus_encoder(inputSampleRate, inputChannels, 60, 16000, 1);
+        /* 服务端 hello 里 audio_params.sample_rate 指定为 24000（不是 16000），
+         * Opus 编解码必须用这个速率，否则服务端听到的声音会变调/无声 */
+        init_opus_encoder(inputSampleRate, inputChannels, 60, OPUS_SAMPLE_RATE, 1);
 
         // 要上传60ms的数据，计算它的大小
         g_originalPCMDataSize = inputSampleRate * 60 / 1000 * inputChannels * sizeof(opus_int16);
@@ -144,7 +146,7 @@ int play_get_data_callback(unsigned char *buffer, size_t size) {
         snd_pcm_format_t outputFormat;
     
         get_actual_play_settings(&outputSampleRate, &outputChannels, &outputFormat);
-        init_opus_decoder(16000, 1, 60, outputSampleRate, outputChannels);
+        init_opus_decoder(OPUS_SAMPLE_RATE, 1, 60, outputSampleRate, outputChannels);
 
         init = 1;
     }
@@ -209,6 +211,16 @@ void handle_signal(int sig) {
 }
 
 int main() {
+    /* 日志被重定向到文件时 stdout 是全缓冲，printf 不 flush 就永远看不到输出，
+     * 会让人误判程序没工作。改成行缓冲。 */
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stderr, NULL, _IOLBF, 0);
+
+    /* 后台常驻：忽略 SIGINT/SIGHUP，否则在终端里按 Ctrl-C（或断开连接）
+     * 会把进程一起杀掉。停止请用 SIGTERM（run_rv1106.sh stop）。 */
+    signal(SIGINT, SIG_IGN);
+    signal(SIGHUP, SIG_IGN);
+    signal(SIGQUIT, SIG_IGN);
 
     //signal(SIGINT, handle_signal);
 

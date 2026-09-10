@@ -36,6 +36,9 @@
 #include <random>
 #include <sstream>
 #include <iomanip>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <signal.h>
 
 // Include nlohmann/json library
 #include "json.hpp"
@@ -158,7 +161,7 @@ static void process_hello_json(const char *buffer, size_t size)
     g_session_id = j["session_id"];
 
     std::string desc = R"(
-    {"session_id":"","type":"iot","update":true,"descriptors":[{"name":"Speaker","description":"扬声器","properties":{"volume":{"description":"当前音量值","type":"number"}},"methods":{"SetVolume":{"description":"设置音量","parameters":{"volume":{"description":"0到100之间的整数","type":"number"}}}}}]}
+    {"session_id":")" + g_session_id + R"(","type":"iot","update":true,"descriptors":[{"name":"Speaker","description":"扬声器","properties":{"volume":{"description":"当前音量值","type":"number"}},"methods":{"SetVolume":{"description":"设置音量","parameters":{"volume":{"description":"0到100之间的整数","type":"number"}}}}}]}
     )";
 
     // Send the new message              
@@ -171,7 +174,7 @@ static void process_hello_json(const char *buffer, size_t size)
     }
 
     std::string desc2 = R"(
-    {"session_id":"","type":"iot","update":true,"descriptors":[{"name":"Backlight","description":"屏幕背光","properties":{"brightness":{"description":"当前亮度百分比","type":"number"}},"methods":{"SetBrightness":{"description":"设置亮度","parameters":{"brightness":{"description":"0到100之间的整数","type":"number"}}}}}]}
+    {"session_id":")" + g_session_id + R"(","type":"iot","update":true,"descriptors":[{"name":"Backlight","description":"屏幕背光","properties":{"brightness":{"description":"当前亮度百分比","type":"number"}},"methods":{"SetBrightness":{"description":"设置亮度","parameters":{"brightness":{"description":"0到100之间的整数","type":"number"}}}}}]}
 )";
 
     // Send the new message
@@ -185,7 +188,7 @@ static void process_hello_json(const char *buffer, size_t size)
     }	
 
     std::string desc3 = R"(
-    {"session_id":"","type":"iot","update":true,"descriptors":[{"name":"Battery","description":"电池管理","properties":{"level":{"description":"当前电量百分比","type":"number"},"charging":{"description":"是否充电中","type":"boolean"}},"methods":{}}]}
+    {"session_id":")" + g_session_id + R"(","type":"iot","update":true,"descriptors":[{"name":"Battery","description":"电池管理","properties":{"level":{"description":"当前电量百分比","type":"number"},"charging":{"description":"是否充电中","type":"boolean"}},"methods":{}}]}
 )";
 
     // Send the new message
@@ -199,7 +202,7 @@ static void process_hello_json(const char *buffer, size_t size)
     }			
 
     std::string startString = R"(
-        {"session_id":"","type":"listen","state":"start","mode":"auto"}
+        {"session_id":")" + g_session_id + R"(","type":"listen","state":"start","mode":"auto"}
     )";
     
     try {
@@ -211,7 +214,7 @@ static void process_hello_json(const char *buffer, size_t size)
     }            
 
     std::string state = R"(
-        {"session_id":"","type":"iot","update":true,"states":[{"name":"Speaker","state":{"volume":80}},{"name":"Backlight","state":{"brightness":75}},{"name":"Battery","state":{"level":0,"charging":false}}]}
+        {"session_id":")" + g_session_id + R"(","type":"iot","update":true,"states":[{"name":"Speaker","state":{"volume":80}},{"name":"Backlight","state":{"brightness":75}},{"name":"Battery","state":{"level":0,"charging":false}}]}
     )";
     
     g_audio_upload_enable = 1;
@@ -348,6 +351,26 @@ int process_opus_data_uploaded(char *buffer, size_t size, void *user_data)
 
 int process_ui_data(char *buffer, size_t size, void *user_data)
 {
+    /* GUI/调试用的"文字输入"通道（UDP 127.0.0.1:5678）。
+     * 复用 xiaozhi 文本协议：{"type":"listen","state":"detect","text":"..."}
+     * 等价于 Python 版 CLI 里直接输入文字回车——可用于绕过麦克风验证整条链路。 */
+    try {
+        json j = json::parse(std::string(buffer, size));
+        if (j.contains("text")) {
+            std::string text = j["text"].get<std::string>();
+            std::cout << "[UI] text input: " << text << std::endl;
+
+            json msg;
+            msg["session_id"] = g_session_id;
+            msg["type"]  = "listen";
+            msg["state"] = "detect";
+            msg["text"]  = text;
+            std::string s = msg.dump();
+            websocket_send_text(s.data(), s.size());
+        }
+    } catch (const std::exception& e) {
+        std::cout << "process_ui_data: " << e.what() << std::endl;
+    }
     return 0;
 }
 
@@ -415,6 +438,17 @@ int main(int argc, char **argv)
 {
     char active_code[20] = "";
 
+    /* 后台常驻：忽略 SIGINT/SIGHUP，否则终端 Ctrl-C / 断连会把进程杀掉。
+     * 停止请用 SIGTERM（run_rv1106.sh stop）。 */
+    signal(SIGINT, SIG_IGN);
+    signal(SIGHUP, SIG_IGN);
+    signal(SIGQUIT, SIG_IGN);
+
+    /* RV1106: CFG_FILE 放在 /userdata 下，先确保目录存在，
+     * 否则 ofstream 打开失败 -> 每次启动都重新生成 UUID -> 每次都要重新激活 */
+    mkdir("/userdata", 0755);
+    mkdir("/userdata/xiaozhi-linux", 0755);
+
     // 获取无线网卡的 MAC 地址
     std::string mac = get_wireless_mac_address();
     if (mac.empty()) {
@@ -480,6 +514,10 @@ int main(int argc, char **argv)
     while (0 != active_device(&http_data, active_code)) {
         if (active_code[0]) {
             std::string auth_code = "Active-Code: " + std::string(active_code);
+            /* RV1106 无 GUI：激活码只发 GUI 就再也看不到了，必须同时打 stdout */
+            std::cout << ">>> 请到 xiaozhi.me 输入激活码: " << active_code << std::endl;
+            std::cout << ">>> " << auth_code << std::endl;
+            std::cout.flush();
             set_device_state(kDeviceStateActivating);
             send_device_state();
             send_stt(auth_code);
@@ -487,6 +525,8 @@ int main(int argc, char **argv)
         sleep(5);
     }
 
+    std::cout << ">>> 设备已激活" << std::endl;
+    std::cout.flush();
     set_device_state(kDeviceStateIdle);
     send_device_state();
     send_stt("设备已经激活");
@@ -512,7 +552,7 @@ int main(int argc, char **argv)
             "transport": "websocket",
             "audio_params": {
                 "format": "opus",
-                "sample_rate": 16000,
+                "sample_rate": 24000,
                 "channels": 1,
                 "frame_duration": 60
             }
@@ -525,9 +565,15 @@ int main(int argc, char **argv)
     websocket_set_callbacks(process_opus_data_downloaded, process_txt_data_downloaded, &ws_data);
     websocket_start();
 
+    /* 主循环：负责断线重连。
+     * 不能在连接线程里递归重连（会 delete 掉正在使用的 client -> 崩溃）。 */
     while (1)
     {
         sleep(1);
+        if (websocket_need_reconnect()) {
+            sleep(5);                 // 稍等再连，避免服务端未就绪时疯狂重连
+            websocket_reconnect();
+        }
     }
 }
 

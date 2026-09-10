@@ -60,6 +60,11 @@ int active_device(p_http_data_t pHttpData, char *codebuf) {
     curl_global_init(CURL_GLOBAL_DEFAULT);
     curl = curl_easy_init();
     if(curl) {
+        /* RV1106: 板端没有 CA 根证书包，默认校验会让 OTA(https) 直接失败。
+         * WebSocket 侧(websocket_client.cpp)本来就没开校验，这里保持一致。 */
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+
         // 设置URL
         curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
 

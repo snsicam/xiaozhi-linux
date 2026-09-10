@@ -48,4 +48,18 @@ int websocket_set_callbacks(ws_recv_callback_t bin_cb, ws_recv_callback_t txt_cb
  */
 int websocket_start() ;
 
+/**
+ * 连接线程是否已结束、需要重连
+ *
+ * @return 1-需要重连, 0-不需要
+ */
+int websocket_need_reconnect(void);
+
+/**
+ * 执行重连（由 main 循环调用，避免在连接线程里递归重连）
+ *
+ * @return 返回值
+ */
+int websocket_reconnect(void);
+
 #endif

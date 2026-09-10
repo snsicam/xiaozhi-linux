@@ -27,10 +27,12 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include <alsa/asoundlib.h>
 #include <pthread.h>
 
 #include "aplay.h"
+#include "cfg.h"   /* PLAYBACK_DEVICE / PLAYBACK_RATE / PLAYBACK_CHANNELS */
 
 static audio_play_callback_t g_callback = NULL;
 static void *g_user_data = NULL;
@@ -120,9 +122,10 @@ void* play_audio_thread(void* arg) {
 
     sleep(1);
 
-    const char *device = "default"; // Use the default PCM device
-    unsigned int sample_rate = 16000; // 44.1 kHz
-    unsigned int channels = 2; // Stereo
+    /* RV1106: 必须用 hw:0,0 + 48000 + 2 声道，见 cfg.h 说明 */
+    const char *device = PLAYBACK_DEVICE;
+    unsigned int sample_rate = PLAYBACK_RATE;
+    unsigned int channels = PLAYBACK_CHANNELS;
     snd_pcm_format_t format = SND_PCM_FORMAT_S16_LE; // 16-bit little-endian
 
     unsigned int actual_sample_rate;
@@ -132,8 +135,16 @@ void* play_audio_thread(void* arg) {
     // Open PCM device for recording
     int result = open_play(device, sample_rate, channels, format, &actual_sample_rate, &actual_channels, &actual_format, &pcm_handle);
     if (result != 0) {
-        fprintf(stderr, "Failed to open PCM device for recording\n");
-        return NULL;
+        /* 播放用 hw:0,0 可能在某些板/固件不可用，自动回退 plughw（用户态插件，CPU 略高但保证可用） */
+        if (strcmp(device, "plughw:0,0") != 0) {
+            fprintf(stderr, "open_play('%s') failed, fallback to plughw:0,0\n", device);
+            device = "plughw:0,0";
+            result = open_play(device, sample_rate, channels, format, &actual_sample_rate, &actual_channels, &actual_format, &pcm_handle);
+        }
+        if (result != 0) {
+            fprintf(stderr, "Failed to open PCM device for recording\n");
+            return NULL;
+        }
     }
 
     g_actual_play_sample_rate = actual_sample_rate;
@@ -159,8 +170,9 @@ void* play_audio_thread(void* arg) {
     printf("  Frames: %lu\n", (unsigned long)frames);
     printf("  Frame Size: %zu\n", frame_size);
 
-    // Allocate PCM data buffer
-    buffer = (unsigned char *)malloc(frames * frame_size * actual_channels);
+    // Allocate PCM data buffer：一次写入 8 个 period，减少 writei 系统调用与 plughw 插件开销
+    const int block_periods = 8;
+    buffer = (unsigned char *)malloc(frames * frame_size * actual_channels * block_periods);
     if (!buffer) {
         fprintf(stderr, "Memory allocation failed\n");
         snd_pcm_drain(pcm_handle);
@@ -173,9 +185,12 @@ void* play_audio_thread(void* arg) {
     while (1) {
         if (g_callback)
         {
-            int read_size = g_callback(buffer, frames * frame_size * actual_channels);
-            if (read_size <= 0) 
-                continue;  // Stop playback when no more data
+            int want = frames * frame_size * actual_channels * block_periods;
+            int read_size = g_callback(buffer, want);
+            if (read_size <= 0) {
+                usleep(2000);  // 无数据：短暂让出 CPU，避免忙等空转
+                continue;       // Stop playback when no more data
+            }
             int frame_get = read_size / frame_size / actual_channels;
             //printf("to write frames: %d\n", frame_get);
             int err = snd_pcm_writei(pcm_handle, buffer, frame_get);

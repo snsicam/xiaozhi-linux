@@ -33,6 +33,14 @@
 #include <pthread.h>
 
 #include "record.h"
+#include "cfg.h"   /* CAPTURE_DEVICE / CAPTURE_RATE / CAPTURE_CHANNELS */
+
+/* 软件麦克风增益（解决灵敏度低）：默认 1.0，板端可用环境变量 XZ_MIC_GAIN 调整，
+ * 例如 XZ_MIC_GAIN=4 ./sound_app。会做限幅防止削顶失真。
+ * g_mic_peak / g_mic_peak_cnt 用于周期性打印采集峰值，定位灵敏度。 */
+static float g_mic_gain = 1.0f;
+static int   g_mic_peak = 0;
+static int   g_mic_peak_cnt = 0;
 
 static audio_record_callback_t g_callback = NULL;
 static void *g_user_data = NULL;
@@ -123,9 +131,14 @@ void* record_audio_thread(void* arg) {
 
     //sleep(1);
 
-    const char *device = "default"; // Use the default PCM device
-    unsigned int sample_rate = 16000; // 44.1 kHz
-    unsigned int channels = 2; // Stereo
+    /* 运行时可调的麦克风增益（默认 1.0，环境变量 XZ_MIC_GAIN 覆盖） */
+    const char *gain_env = getenv("XZ_MIC_GAIN");
+    if (gain_env && *gain_env) g_mic_gain = (float)atof(gain_env);
+
+    /* RV1106: 必须用 hw:0,0 + 48000 + 1 声道，见 cfg.h 说明 */
+    const char *device = CAPTURE_DEVICE;
+    unsigned int sample_rate = CAPTURE_RATE;
+    unsigned int channels = CAPTURE_CHANNELS;
     snd_pcm_format_t format = SND_PCM_FORMAT_S16_LE; // 16-bit little-endian
 
     unsigned int actual_sample_rate;
@@ -216,6 +229,30 @@ void* record_audio_thread(void* arg) {
                 }
             }
 #endif
+            // 软件增益 + 峰值统计（定位灵敏度）
+            {
+                int16_t *p = (int16_t *)buffer;
+                int nsamp = rc * (int)actual_channels;
+                int local_peak = 0;
+                for (int i = 0; i < nsamp; i++) {
+                    int v = p[i];
+                    if (g_mic_gain != 1.0f) {   // gain==1 时跳过逐样本乘法，省 CPU
+                        v = (int)(v * g_mic_gain);
+                        if (v > 32767) v = 32767;
+                        else if (v < -32768) v = -32768;
+                        p[i] = (int16_t)v;
+                    }
+                    int a = v < 0 ? -v : v;
+                    if (a > local_peak) local_peak = a;
+                }
+                if (local_peak > g_mic_peak) g_mic_peak = local_peak;
+                if (++g_mic_peak_cnt >= 100) {
+                    printf("mic peak = %d / 32767 (gain=%.1f)\n", g_mic_peak, g_mic_gain);
+                    g_mic_peak = 0;
+                    g_mic_peak_cnt = 0;
+                }
+            }
+
             // Call the callback function to return recorded audio data
             //printf("to read %d frame, get frame, rc = %d\n", frames, rc);
             if (g_callback) {

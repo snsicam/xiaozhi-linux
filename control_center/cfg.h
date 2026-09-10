@@ -7,6 +7,8 @@
 #define UI_PORT_DOWN  5679      /* control_center向GUI的这个端口下发UI信息 */
 
 
-#define CFG_FILE "/etc/xiaozhi.cfg"
+/* RV1106: /etc 可能不可写或重刷丢失，UUID 存到可持久化的 /userdata 下。
+ * 目录由 main() 启动时创建。 */
+#define CFG_FILE "/userdata/xiaozhi-linux/uuid.cfg"
 
 #endif
