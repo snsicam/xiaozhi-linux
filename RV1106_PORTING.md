@@ -49,7 +49,9 @@ IPC 实现是 `ipc_udp.c/cpp`，**全部绑定 127.0.0.1**，单机进程间通�
 ### 1.3 control_center（业务进程，网络 + 协议）
 
 1. **设备标识**：`uuid.cpp` 遍历 `/sys/class/net/`，优先取 `wlan*`（否则取第一个网卡）的 MAC 作 `Device-Id`；
-   `Client-Id` 是 UUID，首次生成后存 `/etc/xiaozhi.cfg`（`CFG_FILE`）。
+   `Client-Id` 是 UUID，**由设备硬件标识确定性派生**（`get_device_id()` 优先取 `/proc/cpuinfo` 的 `Serial` 即 SoC 唯一芯片 ID，回退到 MAC → `generate_uuid_from_device_id()`，FNV-1a 哈希，无需第三方库）。
+   首次生成后存 `config/uuid.cfg`（`CFG_FILE`，相对当前工作目录 = 安装目录，即 `<安装目录>/config/uuid.cfg`）；配置已存在则沿用（向后兼容，已激活设备不受影响）。
+   因 UUID 由硬件标识派生，**刷机清掉 /userdata 后 UUID 仍不变，无需重新激活**（前提是 SoC Serial / MAC 在刷机后保持稳定）。
 2. **激活**：`http.cpp` 用 libcurl POST（URL 来自 `server_config.json` 的 `ota_url` 字段，默认 `https://api.tenclass.net/xiaozhi/ota/`），
    带 `Device-Id` / `Content-Type` / `Accept-Language`。响应里有 `activation.code` 表示未激活（返回 1），
    没有 `activation` 字段表示已激活（返回 0）。`main()` 里 `while (0 != active_device(...)) sleep(5);` 轮询，
@@ -185,10 +187,11 @@ if (active_code[0]) {
 }
 ```
 
-### 3.4 control_center：配置文件路径（建议改）
+### 3.4 control_center：UUID 持久化 + 从设备ID派生（建议改）
 
-`CFG_FILE` 由 `/etc/xiaozhi.cfg` 改为 `/userdata/xiaozhi-linux/uuid.cfg`，
-避免 rootfs 只读或重刷后 UUID 丢失导致反复激活。
+`CFG_FILE` 由 `/etc/xiaozhi.cfg` 改为相对路径 `config/uuid.cfg`（相对当前工作目录 = 安装目录），不在 rootfs 上写绝对路径；目录由 `main()` 启动时 `mkdir("config")` 创建。
+**真正避免"刷机变号 / 重复激活"的做法**：UUID 不再随机生成，而是由设备硬件标识确定性派生（`get_device_id()` 优先 SoC `Serial`，回退 MAC → `generate_uuid_from_device_id()`，FNV-1a 哈希）。
+这样即使刷机清掉 `/userdata`，同一台设备的 UUID 仍恒定，无需重新激活。配置已存在时仍沿用旧值（兼容此前已在用的随机 UUID）。
 
 ### 3.5 Makefile：支持外部传参（**必须改，非可选**）
 
@@ -348,7 +351,7 @@ make CXX="${CROSS_COMPILE}g++" \
 ```
 /opt/xiaozhi-linux/sound_app
 /opt/xiaozhi-linux/control_center
-/userdata/xiaozhi-linux/uuid.cfg        # 首次自动生成
+config/uuid.cfg                          # 首次自动生成（位于安装目录/config 下）
 ```
 
 ### 5.2 启动
@@ -356,9 +359,10 @@ make CXX="${CROSS_COMPILE}g++" \
 **不新增 init 脚本**（`S99xiaozhi-linux` 已验证无需，2026-09-10 从方案中移除）。板上直接拉起即可：
 
 ```sh
-mkdir -p /userdata/xiaozhi-linux
-/opt/xiaozhi-linux/control_center >> /userdata/xiaozhi-linux/cc.log 2>&1 &
-/opt/xiaozhi-linux/sound_app      >> /userdata/xiaozhi-linux/sa.log 2>&1 &
+mkdir -p /opt/xiaozhi-linux/config
+cd /opt/xiaozhi-linux
+/opt/xiaozhi-linux/control_center >> config/cc.log 2>&1 &
+/opt/xiaozhi-linux/sound_app      >> config/sa.log 2>&1 &
 ```
 
 > 注意：两个进程**不能与 Python 版 `/opt/xiaozhi` 同时跑**，会抢 `hw:0,0`。
@@ -554,7 +558,7 @@ cat /proc/loadavg
 | 1.3 | `sound_app/aplay.cpp`（:123-126） | 三个硬编码改引用 1.1 的宏 | 喇叭出声 |
 | 1.4 | `control_center/http.cpp` | `curl_easy_init()` 后加 `CURLOPT_SSL_VERIFYPEER=0L`、`CURLOPT_SSL_VERIFYHOST=0L` | OTA 请求不再报证书错误 |
 | 1.5 | `control_center/control_center.cpp` | 激活码 `printf` 到 stdout（+ `fflush`），并写日志 | 无 GUI 时日志能看到激活码 |
-| 1.6 | `control_center/cfg.h` | `CFG_FILE` 改为 `/userdata/xiaozhi-linux/uuid.cfg` | 重刷后 UUID 不丢、不重复激活 |
+| 1.6 | `control_center/cfg.h` + `uuid.cpp`/`control_center.cpp` | `CFG_FILE` 改为 `/userdata/xiaozhi-linux/uuid.cfg`；UUID 改为从设备ID（`/proc/cpuinfo` Serial 或 MAC）确定性派生，刷机后不变、不重复激活 | 同设备 UUID 恒定 |
 | 1.7 | 两个 `Makefile` | 参数化 `CXX ?=` / `CXXFLAGS ?=` / `LDFLAGS ?=`，编译与链接规则引用它们 | 能用外部传入的 `--sysroot` 编过 |
 
 ### 阶段 2：依赖与构建集成
@@ -572,7 +576,7 @@ cat /proc/loadavg
 
 | # | 任务 | 操作 | 验收 |
 |---|---|---|---|
-| 3.1 | 部署 | 二进制放 `/opt/xiaozhi-linux/`，`mkdir -p /userdata/xiaozhi-linux` | — |
+| 3.1 | 部署 | 二进制放 `/opt/xiaozhi-linux/`，`mkdir -p /opt/xiaozhi-linux/config` | — |
 | 3.2 | 音频自检 | `arecord -D hw:0,0 -r 48000 -c 1 -f S16_LE -d 3 /tmp/t.wav` 后 `aplay -D hw:0,0 /tmp/t.wav` | 录放音正常 |
 | 3.3 | 启动 | 后台拉起 `control_center`、`sound_app`（**不新增 init 脚本**，见 §5.2） | 两进程存活 |
 | 3.4 | 激活 | 从日志取激活码 → xiaozhi.me 激活 | 日志出现 `hello`、`listen start` |

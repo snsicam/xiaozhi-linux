@@ -445,10 +445,9 @@ int main(int argc, char **argv)
     signal(SIGHUP, SIG_IGN);
     signal(SIGQUIT, SIG_IGN);
 
-    /* RV1106: CFG_FILE 放在 /userdata 下，先确保目录存在，
-     * 否则 ofstream 打开失败 -> 每次启动都重新生成 UUID -> 每次都要重新激活 */
-    mkdir("/userdata", 0755);
-    mkdir("/userdata/xiaozhi-linux", 0755);
+    /* CFG_FILE 为相对路径 config/uuid.cfg（相对当前工作目录，即安装目录），
+     * 先确保 config 目录存在，否则 ofstream 打开失败 -> 每次启动都重新生成 UUID */
+    mkdir("config", 0755);
 
     // 获取无线网卡的 MAC 地址
     std::string mac = get_wireless_mac_address();
@@ -461,11 +460,18 @@ int main(int argc, char **argv)
     std::string uuid = read_uuid_from_config();
     if (uuid.empty()) {
         std::cerr << "UUID not found in " CFG_FILE << std::endl;
-        // 生成新的 UUID
-        uuid = generate_uuid();
-        std::cout << "Generated new UUID: " << uuid << std::endl;
+        // 优先从设备硬件标识确定性派生（刷机后 /userdata 被清，UUID 仍保持一致，无需重新激活）
+        std::string dev_id = get_device_id();
+        if (!dev_id.empty()) {
+            uuid = generate_uuid_from_device_id(dev_id);
+            std::cout << "UUID derived from device id [" << dev_id << "]: " << uuid << std::endl;
+        } else {
+            // 取不到设备标识时退回随机生成
+            uuid = generate_uuid();
+            std::cout << "Generated new random UUID (no device id): " << uuid << std::endl;
+        }
 
-        // 将新的 UUID 写入配置文件
+        // 将 UUID 写入配置文件，便于后续启动保持一致
         if (!write_uuid_to_config(uuid)) {
             std::cerr << "Failed to write UUID to " CFG_FILE << std::endl;
         } else {

@@ -1,14 +1,14 @@
 #!/bin/bash
 # ============================================================================
-# build_rv1106.sh —— 交叉编译 xiaozhi-linux（sound_app + control_center）到 RV1106
+# build.sh —— 交叉编译 xiaozhi（sound_app + control_center）到 RV1106
 #
 # 用法:
-#   ./build_rv1106.sh                # 编译两个程序（默认）
-#   ./build_rv1106.sh sound_app      # 只编译音频进程
-#   ./build_rv1106.sh control_center # 只编译业务进程
-#   ./build_rv1106.sh check          # 只检查工具链与依赖，不编译
-#   ./build_rv1106.sh install        # 把产物装进 buildroot overlay（随 rootfs 打包）
-#   ./build_rv1106.sh clean          # 清理产物
+#   ./build.sh                # 编译两个程序（默认）
+#   ./build.sh sound_app      # 只编译音频进程
+#   ./build.sh control_center # 只编译业务进程
+#   ./build.sh check          # 只检查工具链与依赖，不编译
+#   ./build.sh install        # 把产物装进 buildroot overlay（随 rootfs 打包）
+#   ./build.sh clean          # 清理产物
 #
 # 可选环境变量:
 #   BUILD_OPT=-Os     # 优化级别，默认 -O2
@@ -34,8 +34,8 @@ OUT_DIR="$SCRIPT_DIR/build"
 OBJ_DIR="$OUT_DIR/obj"
 
 # 安装目录 = buildroot overlay 源目录（会随 rootfs 一起打包进镜像）
-# 与 Python 版 /opt/xiaozhi 同一层：overlay/opt/xiaozhi-linux -> 板端 /opt/xiaozhi-linux
-OVERLAY_DIR="$SDK_ROOT/project/cfg/BoardConfig_IPC/overlay/overlay-geeetech-buildroot-app/opt/xiaozhi-linux"
+# 与 Python 版 /opt/xiaozhi 同一层：overlay/opt/xiaozhi -> 板端 /opt/xiaozhi
+OVERLAY_DIR="$SDK_ROOT/project/cfg/BoardConfig_IPC/overlay/overlay-gt-buildroot-app/opt/xiaozhi"
 
 CXX="${TC_PREFIX}g++"
 STRIP="${TC_PREFIX}strip"
@@ -84,7 +84,7 @@ check_deps() {
     done
     if [ "$missing" = 1 ]; then
         echo
-        echo "  请在 sysdrv/source/buildroot/buildroot-2024.11.4/configs/geeetech_m2v_defconfig 追加："
+        echo "  请在 sysdrv/source/buildroot/buildroot-2024.11.4/configs/gt_m2v_defconfig 追加："
         for p in $pkg_list; do echo "    BR2_PACKAGE_${p}=y"; done
         echo "  然后执行："
         echo "    rm -f sysdrv/source/buildroot/buildroot-2024.11.4/.config"
@@ -162,18 +162,18 @@ cmd_install() {
 
     local parent="$(dirname "$OVERLAY_DIR")"
     [ -d "$parent" ] || die "overlay 目录不存在: $parent
-   请确认 SDK 结构: project/cfg/BoardConfig_IPC/overlay/overlay-geeetech-buildroot-app/opt"
+   请确认 SDK 结构: project/cfg/BoardConfig_IPC/overlay/overlay-gt-buildroot-app/opt"
 
     mkdir -p "$OVERLAY_DIR"
     cp "$OUT_DIR/sound_app"      "$OVERLAY_DIR/"
     cp "$OUT_DIR/control_center" "$OVERLAY_DIR/"
-    cp "$SCRIPT_DIR/run_rv1106.sh" "$OVERLAY_DIR/"
-    chmod 755 "$OVERLAY_DIR/sound_app" "$OVERLAY_DIR/control_center" "$OVERLAY_DIR/run_rv1106.sh"
+    cp "$SCRIPT_DIR/run_xiaozhi.sh" "$OVERLAY_DIR/"
+    chmod 755 "$OVERLAY_DIR/sound_app" "$OVERLAY_DIR/control_center" "$OVERLAY_DIR/run_xiaozhi.sh"
 
     msg "已安装到 overlay"
     ls -lh "$OVERLAY_DIR"
     echo
-    echo "  下一步: 重新打包 rootfs，烧录后板端即为 /opt/xiaozhi-linux"
+    echo "  下一步: 重新打包 rootfs，烧录后板端即为 /opt/xiaozhi"
     echo "    rm -f sysdrv/source/buildroot/buildroot-2024.11.4/.config"
     echo "    ./build.sh rootfs"
 }

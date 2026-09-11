@@ -1,27 +1,29 @@
 #!/bin/sh
 # ============================================================================
-# run_rv1106.sh —— 板端运行 xiaozhi-linux（sound_app + control_center）
+# run_xiaozhi.sh —— 板端运行 xiaozhi（sound_app + control_center）
 #
 # 用法:
-#   ./run_rv1106.sh start     # 后台拉起两个进程
-#   ./run_rv1106.sh stop      # 停止
-#   ./run_rv1106.sh restart
-#   ./run_rv1106.sh status    # 查看进程状态
-#   ./run_rv1106.sh log [秒数] # 看日志；带秒数会自动退出（推荐，避免 Ctrl-C）
-#   ./run_rv1106.sh mic       # （可选）配置麦克风采集通路
-#   ./run_rv1106.sh install   # 显示安装来源说明（不复制文件）
+#   ./run_xiaozhi.sh start     # 后台拉起两个进程
+#   ./run_xiaozhi.sh stop      # 停止
+#   ./run_xiaozhi.sh restart
+#   ./run_xiaozhi.sh status    # 查看进程状态
+#   ./run_xiaozhi.sh log [秒数] # 看日志；带秒数会自动退出（推荐，避免 Ctrl-C）
+#   ./run_xiaozhi.sh mic       # （可选）配置麦克风采集通路
+#   ./run_xiaozhi.sh install   # 显示安装来源说明（不复制文件）
 #
 # 说明:
 #   - 本程序已随 rootfs 打包：开发机 build_rv1106.sh install 把产物放进
-#     project/cfg/BoardConfig_IPC/overlay/overlay-geeetech-buildroot-app/opt/xiaozhi-linux，
-#     随 ./build.sh rootfs 一起进镜像，板端即 /opt/xiaozhi-linux。
+#     project/cfg/BoardConfig_IPC/overlay/overlay-gt-buildroot-app/opt/xiaozhi，
+#     随 ./build.sh rootfs 一起进镜像，板端即 /opt/xiaozhi。
 #   - 这是**手动**运行脚本，不是开机自启动脚本；本板不需要 init/S99 脚本。
 #   - 与 Python 版 /opt/xiaozhi 互斥：两者不能同时运行，会抢占音频设备 hw:0,0。
-#   - 无 GUI：激活码直接打印到日志（/userdata/xiaozhi-linux/cc.log）。
+#   - 无 GUI：激活码直接打印到日志（<安装目录>/config/cc.log）。
 # ============================================================================
 
-INSTALL_DIR=/opt/xiaozhi-linux
-DATA_DIR=/userdata/xiaozhi-linux
+INSTALL_DIR=/opt/xiaozhi
+# 运行时数据（pid / 日志 / uuid.cfg）统一放在安装目录下的 config/ 子目录，
+# 相对当前工作目录，不再依赖 /userdata。
+DATA_DIR="$INSTALL_DIR/config"
 
 CC_BIN="$INSTALL_DIR/control_center"
 SA_BIN="$INSTALL_DIR/sound_app"
@@ -50,8 +52,8 @@ do_start() {
         return 1
     fi
 
-    cd "$DATA_DIR" || return 1
-    # 麦克风软件增益：板端可用环境变量覆盖，例如 XZ_MIC_GAIN=4 ./run_rv1106.sh start
+    cd "$INSTALL_DIR" || return 1
+    # 麦克风软件增益：板端可用环境变量覆盖，例如 XZ_MIC_GAIN=4 ./run_xiaozhi.sh start
     export XZ_MIC_GAIN="${XZ_MIC_GAIN:-1}"
     # 必须用 setsid：否则进程与当前 shell 同进程组，
     # 退出 log 时的 Ctrl-C 会把它俩一起杀掉（表现为"莫名其妙进程没了"）
@@ -134,8 +136,8 @@ send_text() {
 }
 
 do_ask() {
-    # ./run_rv1106.sh ask 你好        —— 单次发送
-    # ./run_rv1106.sh ask             —— 交互模式，逐行输入，q 退出
+    # ./run_xiaozhi.sh ask 你好        —— 单次发送
+    # ./run_xiaozhi.sh ask             —— 交互模式，逐行输入，q 退出
     if [ -n "$1" ]; then
         send_text "$*"
         echo "已发送: $*"
@@ -150,7 +152,7 @@ do_ask() {
 
 do_install() {
     echo "本程序随 rootfs 一起打包，板端路径: $INSTALL_DIR"
-    echo "  来源: buildroot overlay 的 opt/xiaozhi-linux（开发机执行 build_rv1106.sh install 放入）"
+    echo "  来源: buildroot overlay 的 opt/xiaozhi（开发机执行 build_rv1106.sh install 放入）"
     echo "  更新: 在开发机执行 ./build_rv1106.sh install 后重编并烧录 rootfs"
     echo "  临时: 也可直接 scp 二进制覆盖 $INSTALL_DIR/ 下同名文件后 $0 restart"
     echo

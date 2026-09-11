@@ -85,7 +85,7 @@
 | M2.3 | `sound_app/aplay.cpp`（:123-126） | 引用 M2.1 宏 |
 | M2.4 | `control_center/http.cpp` | `curl_easy_init()` 后加 `CURLOPT_SSL_VERIFYPEER=0L` + `CURLOPT_SSL_VERIFYHOST=0L` |
 | M2.5 | `control_center/control_center.cpp` | 激活码 `printf` 到 stdout（无 GUI 时唯一可见途径） |
-| M2.6 | `control_center/cfg.h` | `CFG_FILE` → `/userdata/xiaozhi-linux/uuid.cfg` |
+| M2.6 | `control_center/cfg.h` | `CFG_FILE` → 相对路径 `config/uuid.cfg`（相对安装目录） |
 | M2.7 | 编译 | `./build_rv1106.sh` |
 
 **验收**：`build/sound_app` 与 `build/control_center` 生成；`file` 显示为 ARM 32-bit 可执行。
@@ -166,7 +166,7 @@ BUILD_OPT=-Os ./build_rv1106.sh   # 可选：改用 -Os 省空间
 ## 7. 回滚
 
 - 本方案**不修改** Python 版 `/opt/xiaozhi`；C++ 版独立落在 `/opt/xiaozhi-linux/`。
-- 回滚 = `run_rv1106.sh stop` + 删除 `/opt/xiaozhi-linux`、`/userdata/xiaozhi-linux`；rootfs 侧删除 `package/xiaozhi-linux/` 与 defconfig 新增项后重编。
+- 回滚 = `run_xiaozhi.sh stop` + 删除 `/opt/xiaozhi`、`/opt/xiaozhi/config`；rootfs 侧删除 `package/xiaozhi-linux/` 与 defconfig 新增项后重编。
 - 源码改动集中在 `xiaozhi-linux/`（已在 git 中，可直接 `git checkout`）。
 
 ---

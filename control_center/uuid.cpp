@@ -33,6 +33,9 @@
 #include <random>
 #include <sstream>
 #include <iomanip>
+#include <cstdint>
+#include <cstdio>
+#include <string>
 
 // Include nlohmann/json library
 #include "json.hpp"
@@ -147,6 +150,98 @@ std::string generate_uuid() {
     };
 
     return ss.str();
+}
+
+/**
+ * 去除字符串前后空白字符
+ */
+static std::string trim_str(const std::string& s) {
+    size_t b = s.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return "";
+    size_t e = s.find_last_not_of(" \t\r\n");
+    return s.substr(b, e - b + 1);
+}
+
+/**
+ * FNV-1a 64 位哈希
+ */
+static uint64_t fnv1a_64(const std::string& s, uint64_t h) {
+    for (unsigned char c : s) {
+        h ^= (uint64_t)c;
+        h *= 0x100000001b3ULL;
+    }
+    return h;
+}
+
+/**
+ * 读取稳定的设备唯一标识（用于跨刷机保持 UUID 不变）
+ *
+ * 优先级：
+ *   1. /proc/cpuinfo 的 Serial（Rockchip SoC 唯一芯片 ID，烧录于 OTP）
+ *   2. 网卡 MAC 地址（无线优先，回退首个网卡）
+ *
+ * 开发板若未烧录 Serial，会读到全 0，此时自动回退到 MAC。
+ * 失败返回空串。
+ *
+ * @return 设备唯一标识字符串，失败返回空串
+ */
+std::string get_device_id() {
+    // 1. SoC 序列号
+    std::ifstream f("/proc/cpuinfo");
+    std::string line;
+    while (std::getline(f, line)) {
+        size_t colon = line.find(':');
+        if (colon == std::string::npos) continue;
+        std::string key = trim_str(line.substr(0, colon));
+        if (key == "Serial" || key == "serial") {
+            std::string val = trim_str(line.substr(colon + 1));
+            bool allzero = true;
+            for (char c : val) {
+                if (c != '0' && c != ' ') { allzero = false; break; }
+            }
+            if (!val.empty() && !allzero) {
+                f.close();
+                return "soc:" + val;
+            }
+        }
+    }
+    f.close();
+
+    // 2. MAC 地址
+    std::string mac = get_wireless_mac_address();
+    if (!mac.empty()) {
+        return "mac:" + mac;
+    }
+
+    return "";
+}
+
+/**
+ * 由设备唯一标识确定性地派生 UUID（v4 风格）。
+ *
+ * 相同设备标识 -> 相同 UUID，因此刷机后（/userdata 被清）UUID 仍保持不变，
+ * 无需重新激活。使用 FNV-1a 哈希，不依赖任何第三方库。
+ *
+ * @param id 设备唯一标识（通常来自 get_device_id()）
+ * @return 确定性派生的 UUID 字符串
+ */
+std::string generate_uuid_from_device_id(const std::string& id) {
+    uint64_t h1 = fnv1a_64(id, 0xcbf29ce484222325ULL);
+    uint64_t h2 = fnv1a_64(id + "|xiaozhi-rv1106", 0x84222325cbf29ce4ULL);
+
+    uint32_t time_low = (uint32_t)(h1 & 0xffffffffULL);
+    uint16_t time_mid = (uint16_t)((h1 >> 32) & 0xffffULL);
+    uint16_t time_hi  = (uint16_t)(((h1 >> 48) & 0x0fffULL) | 0x4000ULL); // version 4
+    uint8_t  clk_hi   = (uint8_t)(((h2 >> 0)  & 0x3fULL) | 0x80ULL);       // variant 10x
+    uint8_t  clk_lo   = (uint8_t)((h2 >> 8)   & 0xffULL);
+    uint64_t node     = (h2 >> 16) & 0xffffffffffffULL;
+
+    char buf[37];
+    snprintf(buf, sizeof(buf),
+             "%08x-%04x-%04x-%02x%02x-%012llx",
+             time_low, time_mid, time_hi, clk_hi, clk_lo,
+             (unsigned long long)node);
+    return std::string(buf);
 }
 
 #if 0
