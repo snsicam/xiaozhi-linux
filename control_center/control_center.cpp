@@ -485,16 +485,32 @@ int main(int argc, char **argv)
     g_ipc_ep_ui = ipc_endpoint_create_udp(UI_PORT_UP, UI_PORT_DOWN, process_ui_data, NULL);
 
     // ===== 服务器 / OTA / 提示词 配置读取（从配置文件，缺失则生成默认）=====
-    // 可用环境变量 XZ_SERVER_CONFIG 指定配置文件路径，默认 /opt/xiaozhi-linux/server_config.json
+    // 可用环境变量 XZ_SERVER_CONFIG 指定配置文件路径，默认 config/server_config.json（相对当前工作目录）
     const char *server_cfg_path = getenv("XZ_SERVER_CONFIG");
     if (!server_cfg_path || !server_cfg_path[0])
-        server_cfg_path = "/opt/xiaozhi-linux/server_config.json";
+        server_cfg_path = "config/server_config.json";
 
     // 代码内兜底默认值（配置文件缺失或字段为空时使用）
+    // === WebSocket 连接 ===
     std::string cfg_hostname = "api.tenclass.net";
     std::string cfg_port     = "443";
     std::string cfg_path     = "/xiaozhi/v1/";
-    std::string cfg_ota_url  = "https://api.tenclass.net/xiaozhi/ota/";
+    // === OTA / 激活 ===
+    std::string cfg_ota_url      = "https://api.tenclass.net/xiaozhi/ota/";
+    std::string cfg_activation_url = "https://xiaozhi.me";
+    // === 应用 / 开发板信息 ===
+    std::string cfg_app_name     = "xiaozhi_linux_100ask";
+    std::string cfg_app_version  = "1.0.0";
+    std::string cfg_board_type   = "100ask_linux_board";
+    std::string cfg_board_name   = "100ask_imx6ull_board";
+    // === WebSocket 鉴权 / 协议 ===
+    std::string cfg_auth_token   = "test-token";
+    std::string cfg_proto_version = "1";
+    // === 音频参数（WebSocket hello 消息） ===
+    int         cfg_ws_sample_rate  = 24000;
+    int         cfg_ws_channels     = 1;
+    int         cfg_ws_frame_dur    = 60;
+    // === 提示词 ===
     std::string cfg_prompt   = "你是一个运行在嵌入式设备上的智能语音助手，请用简洁、友好的中文回答用户的问题。";
 
     std::ifstream server_cfg_fs(server_cfg_path);
@@ -510,6 +526,26 @@ int main(int argc, char **argv)
                 cfg_path = server_cfg["path"].get<std::string>();
             if (server_cfg.contains("ota_url") && !server_cfg["ota_url"].get<std::string>().empty())
                 cfg_ota_url = server_cfg["ota_url"].get<std::string>();
+            if (server_cfg.contains("activation_url") && !server_cfg["activation_url"].get<std::string>().empty())
+                cfg_activation_url = server_cfg["activation_url"].get<std::string>();
+            if (server_cfg.contains("app_name") && !server_cfg["app_name"].get<std::string>().empty())
+                cfg_app_name = server_cfg["app_name"].get<std::string>();
+            if (server_cfg.contains("app_version") && !server_cfg["app_version"].get<std::string>().empty())
+                cfg_app_version = server_cfg["app_version"].get<std::string>();
+            if (server_cfg.contains("board_type") && !server_cfg["board_type"].get<std::string>().empty())
+                cfg_board_type = server_cfg["board_type"].get<std::string>();
+            if (server_cfg.contains("board_name") && !server_cfg["board_name"].get<std::string>().empty())
+                cfg_board_name = server_cfg["board_name"].get<std::string>();
+            if (server_cfg.contains("auth_token") && !server_cfg["auth_token"].get<std::string>().empty())
+                cfg_auth_token = server_cfg["auth_token"].get<std::string>();
+            if (server_cfg.contains("protocol_version") && !server_cfg["protocol_version"].get<std::string>().empty())
+                cfg_proto_version = server_cfg["protocol_version"].get<std::string>();
+            if (server_cfg.contains("ws_sample_rate"))
+                cfg_ws_sample_rate = server_cfg["ws_sample_rate"].get<int>();
+            if (server_cfg.contains("ws_channels"))
+                cfg_ws_channels = server_cfg["ws_channels"].get<int>();
+            if (server_cfg.contains("ws_frame_duration"))
+                cfg_ws_frame_dur = server_cfg["ws_frame_duration"].get<int>();
             if (server_cfg.contains("prompt"))
                 cfg_prompt = server_cfg["prompt"].get<std::string>();
             std::cout << ">>> 已从 " << server_cfg_path << " 读取服务器配置: wss://"
@@ -521,11 +557,27 @@ int main(int argc, char **argv)
     } else {
         // 首次运行：生成默认配置文件，方便后续修改后重启生效
         json def_cfg = {
+            // === WebSocket 连接 ===
             {"hostname", cfg_hostname},
             {"port",     cfg_port},
             {"path",     cfg_path},
-            {"ota_url",  cfg_ota_url},
-            {"prompt",   cfg_prompt}
+            // === OTA / 激活 ===
+            {"ota_url",       cfg_ota_url},
+            {"activation_url", cfg_activation_url},
+            // === 应用 / 开发板信息 ===
+            {"app_name",      cfg_app_name},
+            {"app_version",   cfg_app_version},
+            {"board_type",    cfg_board_type},
+            {"board_name",    cfg_board_name},
+            // === WebSocket 鉴权 / 协议 ===
+            {"auth_token",     cfg_auth_token},
+            {"protocol_version", cfg_proto_version},
+            // === 音频参数（WebSocket hello 消息） ===
+            {"ws_sample_rate",   cfg_ws_sample_rate},
+            {"ws_channels",      cfg_ws_channels},
+            {"ws_frame_duration", cfg_ws_frame_dur},
+            // === 提示词 ===
+            {"prompt",     cfg_prompt}
         };
         std::ofstream server_cfg_out(server_cfg_path);
         if (server_cfg_out.is_open()) {
@@ -548,14 +600,14 @@ int main(int argc, char **argv)
         {
             "uuid":")" << uuid << R"(",
             "application": {
-                "name": "xiaozhi_linux_100ask", 
-                "version": "1.0.0"
+                "name": ")" << cfg_app_name << R"(", 
+                "version": ")" << cfg_app_version << R"("
             },
             "ota": {
             },
             "board": {
-                "type": "100ask_linux_board", 
-                "name": "100ask_imx6ull_board" 
+                "type": ")" << cfg_board_type << R"(", 
+                "name": ")" << cfg_board_name << R"("
             }
         }
     )";
@@ -573,11 +625,23 @@ int main(int argc, char **argv)
     )";
     http_data.headers = headers_stream.str();
 
-    while (0 != active_device(&http_data, active_code)) {
+    // 激活检查：调用 OTA 接口。返回值语义：
+    //   0  = 已激活（服务端响应里没有 activation 字段）
+    //   1  = 需要激活/已解绑（服务端返回了新的 activation.code）
+    //  -1  = 请求失败（网络/证书/解析问题）
+    // 同时把服务端返回的 websocket.token 存入 ws_token_out（可用于 WS 鉴权）
+    std::string ota_ws_token;   // OTA 返回的 websocket.token
+    auto check_activation = [&](char *buf) -> int {
+        ota_ws_token.clear();
+        int r = active_device(&http_data, buf, &ota_ws_token);
+        return r;
+    };
+
+    // === 首次启动：等待用户激活 ===
+    while (0 != check_activation(active_code)) {
         if (active_code[0]) {
             std::string auth_code = "Active-Code: " + std::string(active_code);
-            /* RV1106 无 GUI：激活码只发 GUI 就再也看不到了，必须同时打 stdout */
-            std::cout << ">>> 请到 xiaozhi.me 输入激活码: " << active_code << std::endl;
+            std::cout << ">>> 请到 " << cfg_activation_url << " 输入激活码: " << active_code << std::endl;
             std::cout << ">>> " << auth_code << std::endl;
             std::cout.flush();
             set_device_state(kDeviceStateActivating);
@@ -598,12 +662,17 @@ int main(int argc, char **argv)
     ws_data.port     = cfg_port;
     ws_data.path     = cfg_path;
 
-    // 替换 ws_data.headers 中的 Device-Id 和 Client-Id
+    // 鉴权 token：优先用 OTA 返回的 websocket.token，否则 fallback 到配置里的 auth_token
+    std::string ws_auth_token = ota_ws_token.empty() ? cfg_auth_token : ota_ws_token;
+    std::cout << ">>> WebSocket 鉴权 token 来源: "
+              << (ota_ws_token.empty() ? "server_config.json" : "OTA 服务端下发") << std::endl;
+
+    // 构建 WS 请求头（服务端 token 每次重查都可能变，所以这里后续重连也要重建）
     std::ostringstream ws_headers_stream;
     ws_headers_stream << R"(
         {
-            "Authorization": "Bearer test-token",
-            "Protocol-Version": "1",
+            "Authorization": "Bearer )" << ws_auth_token << R"(",
+            "Protocol-Version": ")" << cfg_proto_version << R"(",
             "Device-Id": ")" << mac << R"(",
             "Client-Id": ")" << uuid << R"("
         }
@@ -616,9 +685,9 @@ int main(int argc, char **argv)
         {"transport", "websocket"},
         {"audio_params", {
             {"format", "opus"},
-            {"sample_rate", 24000},
-            {"channels", 1},
-            {"frame_duration", 60}
+            {"sample_rate", cfg_ws_sample_rate},
+            {"channels", cfg_ws_channels},
+            {"frame_duration", cfg_ws_frame_dur}
         }}
     };
     if (!cfg_prompt.empty())
@@ -629,13 +698,77 @@ int main(int argc, char **argv)
     websocket_set_callbacks(process_opus_data_downloaded, process_txt_data_downloaded, &ws_data);
     websocket_start();
 
-    /* 主循环：负责断线重连。
+    /* 主循环：负责断线重连 + 解绑检测。
      * 不能在连接线程里递归重连（会 delete 掉正在使用的 client -> 崩溃）。 */
     while (1)
     {
         sleep(1);
-        if (websocket_need_reconnect()) {
-            sleep(5);                 // 稍等再连，避免服务端未就绪时疯狂重连
+        if (!websocket_need_reconnect())
+            continue;
+
+        // 断开了：先查一次激活状态 —— 可能是服务端解绑导致握手被拒
+        // 每次 check_activation 都会更新 ota_ws_token，所以必须重建 headers 再 reconnect
+        int act_ret = check_activation(active_code);
+
+        // 重建 WS headers（token 可能已变）
+        auto rebuild_ws_headers = [&]() {
+            std::string ws_auth_token = ota_ws_token.empty() ? cfg_auth_token : ota_ws_token;
+            if (!ws_auth_token.empty()) {
+                std::ostringstream oss;
+                oss << R"(
+                    {
+                        "Authorization": "Bearer )" << ws_auth_token << R"(",
+                        "Protocol-Version": ")" << cfg_proto_version << R"(",
+                        "Device-Id": ")" << mac << R"(",
+                        "Client-Id": ")" << uuid << R"("
+                    }
+                )";
+                ws_data.headers = oss.str();
+            }
+        };
+
+        if (act_ret == 0) {
+            // 服务端确认已激活：说明是网络抖动/临时错误，正常重连
+            rebuild_ws_headers();   // 用最新的 OTA token
+            sleep(5);
+            std::cout << ">>> 激活状态有效，尝试重连 WebSocket..." << std::endl;
+            websocket_reconnect();
+
+        } else if (act_ret == 1) {
+            // 服务端返回了 activation.code → 设备已解绑或首次未绑定
+            std::cout << ">>> 服务端返回激活码：设备已解绑或未绑定，需要重新激活" << std::endl;
+            std::cout.flush();
+            set_device_state(kDeviceStateActivating);
+            send_device_state();
+            // 进入激活等待子循环，直到用户重新绑定成功
+            while (1) {
+                char new_code[20] = "";
+                int r = check_activation(new_code);
+                if (r == 0) {
+                    std::cout << ">>> 设备重新激活成功" << std::endl;
+                    std::cout.flush();
+                    set_device_state(kDeviceStateIdle);
+                    send_device_state();
+                    break;
+                }
+                if (r == 1 && new_code[0]) {
+                    std::string auth_code = "Active-Code: " + std::string(new_code);
+                    std::cout << ">>> 请到 " << cfg_activation_url << " 重新输入激活码: " << new_code << std::endl;
+                    std::cout << ">>> " << auth_code << std::endl;
+                    std::cout.flush();
+                    send_stt(auth_code);
+                }
+                sleep(5);
+            }
+            // 激活通过后，用新 token 重建 headers 再连
+            rebuild_ws_headers();
+            sleep(3);
+            websocket_reconnect();
+
+        } else {
+            // 请求失败（网络抖动/证书问题/服务端短暂不可用）：跳过本次激活检查，稍后直接重连
+            std::cout << ">>> 激活检查请求失败（可能网络抖动），直接重连 WebSocket" << std::endl;
+            sleep(5);
             websocket_reconnect();
         }
     }

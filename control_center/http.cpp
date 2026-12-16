@@ -40,13 +40,14 @@ size_t WriteCallback(void* contents, size_t size, size_t nmemb, void* userp) {
 }
 
 /**
- * 激活设备
+ * 激活设备 / 查询激活状态
  * 
- * @param pHttpData http连接数据
- * @param code 存储激活码
- * @return 0-已经激活, 1-得到了激活码(等待激活), -1-失败
+ * @param pHttpData    http连接数据
+ * @param codebuf      输出：如果返回 1，这里存服务端下发的 activation.code
+ * @param ws_token_out 可选输出：服务端返回的 websocket.token（用于构造 WS 鉴权头），传 nullptr 忽略
+ * @return 0-已激活（有 websocket.token）, 1-需要激活（有 activation.code）, -1-请求失败
  */
-int active_device(p_http_data_t pHttpData, char *codebuf) {
+int active_device(p_http_data_t pHttpData, char *codebuf, std::string *ws_token_out) {
     int ret = -1;
 
     CURL* curl;
@@ -131,14 +132,27 @@ int active_device(p_http_data_t pHttpData, char *codebuf) {
             */
             try {
                 nlohmann::json responseJson = nlohmann::json::parse(readBuffer);
+
+                // 先尝试取 websocket.token（已激活时服务端会返回）
+                if (ws_token_out) {
+                    if (responseJson.contains("websocket") &&
+                        responseJson["websocket"].contains("token")) {
+                        *ws_token_out = responseJson["websocket"]["token"].get<std::string>();
+                        std::cout << ">>> OTA 返回 websocket.token 长度: "
+                                  << ws_token_out->size() << std::endl;
+                    } else {
+                        ws_token_out->clear();
+                    }
+                }
+
                 if (responseJson.contains("activation") && responseJson["activation"].contains("code")) {
                     std::string code = responseJson["activation"]["code"];
                     std::cout << "Activation Code: " << code << std::endl;
-                    strncpy(codebuf, code.c_str(), code.size() + 1); // 存储激活码到codebuf
-                    ret = 1; // 表示未激活
+                    strncpy(codebuf, code.c_str(), code.size() + 1);
+                    ret = 1;  // 需要激活
                 } else {
-                    std::cerr << "Device has been Activated" << std::endl;
-                    ret = 0;
+                    std::cout << "Device has been Activated" << std::endl;
+                    ret = 0;  // 已激活
                 }
             } catch (const nlohmann::json::parse_error& e) {
                 std::cerr << "Failed to parse response JSON: " << e.what() << std::endl;

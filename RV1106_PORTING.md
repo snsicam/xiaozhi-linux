@@ -57,7 +57,7 @@ IPC 实现是 `ipc_udp.c/cpp`，**全部绑定 127.0.0.1**，单机进程间通�
    没有 `activation` 字段表示已激活（返回 0）。`main()` 里 `while (0 != active_device(...)) sleep(5);` 轮询，
    激活码通过 `send_stt()` 推给 GUI 显示。
 3. **WebSocket**：`websocket_client.cpp`，websocketpp(`asio_tls_client`) + OpenSSL。
-   **服务器地址 / OTA / 提示词改为从配置文件读取（不再硬编码）**：`main()` 启动时读 `/opt/xiaozhi-linux/server_config.json`
+   **服务器地址 / OTA / 提示词改为从配置文件读取（不再硬编码）**：`main()` 启动时读 `config/server_config.json`（相对当前工作目录，即安装目录的 config/ 子目录）
    （可用环境变量 `XZ_SERVER_CONFIG` 指定路径），字段 `hostname / port / path` 拼成 `wss://hostname:port/path`，
    `ota_url` 为激活/OTA 地址，`prompt` 为发给服务端的设备系统提示词（`hello` 消息携带）；
    **若文件不存在则自动生成默认配置**（`api.tenclass.net:443/xiaozhi/v1/` + 默认 OTA/提示词）。修改该文件后重启 `control_center` 即可切换服务器/提示词。

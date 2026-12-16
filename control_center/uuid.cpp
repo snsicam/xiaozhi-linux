@@ -69,7 +69,11 @@ std::string get_wireless_mac_address() {
     while ((entry = readdir(dir)) != nullptr) {
         std::string interface_name = entry->d_name;
 
-        // 检查接口名称是否以 wlan 或 wlp 开头
+        // 跳过 lo 和 . / ..
+        if (interface_name == "lo" || interface_name == "." || interface_name == "..")
+            continue;
+
+        // 检查接口名称是否以 wlan 或 wlp 开头（优先无线网卡）
         if (interface_name.find("wlan") == 0 || interface_name.find("wlp") == 0) {
             std::string address_path = "/sys/class/net/" + interface_name + "/address";
 
@@ -78,19 +82,22 @@ std::string get_wireless_mac_address() {
             if (address_file.is_open()) {
                 std::getline(address_file, mac_address);
                 address_file.close();
-                closedir(dir);
-                return mac_address;
+                // 跳过全 0（某些平台无线接口注册了但还没拿到真实 MAC）
+                if (mac_address != "00:00:00:00:00:00") {
+                    closedir(dir);
+                    return mac_address;
+                }
             }
         } else {
-            // 如果不是 wlan 或 wlp 接口，记录第一个可用的接口
-            if (first_mac_address.empty()) {
-                std::string address_path = "/sys/class/net/" + interface_name + "/address";
-
-                // 打开 address 文件
-                std::ifstream address_file(address_path);
-                if (address_file.is_open()) {
-                    std::getline(address_file, first_mac_address);
-                    address_file.close();
+            // 非无线接口（如 eth0 / ens* / enp*）：记录第一个非全 0 的
+            std::string address_path = "/sys/class/net/" + interface_name + "/address";
+            std::ifstream address_file(address_path);
+            if (address_file.is_open()) {
+                std::getline(address_file, first_mac_address);
+                address_file.close();
+                if (!first_mac_address.empty() && first_mac_address != "00:00:00:00:00:00") {
+                    // 找到一个有效的有线网卡 MAC，直接记下来（可能还有无线的在后面）
+                    if (mac_address.empty()) mac_address = first_mac_address;
                 }
             }
         }
@@ -98,10 +105,9 @@ std::string get_wireless_mac_address() {
 
     closedir(dir);
 
-    // 如果没有找到 wlan 或 wlp 接口，返回第一个可用的接口的 MAC 地址
-    if (!first_mac_address.empty()) {
-        return first_mac_address;
-    }
+    // 优先返回无线网卡 MAC（已在遍历 early return），否则返回有线网卡第一个有效 MAC
+    if (!mac_address.empty()) return mac_address;
+    if (!first_mac_address.empty()) return first_mac_address;
 
     return "";
 }

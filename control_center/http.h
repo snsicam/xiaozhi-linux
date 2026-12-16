@@ -10,12 +10,13 @@ typedef struct http_data_t {
 } http_data_t, *p_http_data_t;
 
 /**
- * 激活设备
+ * 激活设备 / 查询激活状态
  * 
- * @param pHttpData http连接数据
- * @param code 存储激活码
- * @return 0-已经激活, 1-得到了激活码(等待激活), -1-失败
+ * @param pHttpData    http连接数据
+ * @param codebuf      输出：如果返回 1，这里存服务端下发的 activation.code
+ * @param ws_token_out 可选输出：服务端返回的 websocket.token（用于构造 WS 鉴权头），传 nullptr 忽略
+ * @return 0-已激活（有 websocket.token）, 1-需要激活（有 activation.code）, -1-请求失败
  */
-int active_device(p_http_data_t pHttpData, char *codebuf);
+int active_device(p_http_data_t pHttpData, char *codebuf, std::string *ws_token_out = nullptr);
 
 #endif

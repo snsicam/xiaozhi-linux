@@ -1,0 +1,11 @@
+# 编译产物
+build/
+
+# IDE
+.vscode/
+.codebuddy/
+.idea/
+
+# 系统
+.DS_Store
+*.swp

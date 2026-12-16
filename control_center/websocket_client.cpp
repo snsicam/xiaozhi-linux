@@ -34,6 +34,7 @@
 #include <vector>
 #include <algorithm>
 #include <dirent.h>
+#include <thread>
 
 // Include nlohmann/json library
 #include "json.hpp"
@@ -59,6 +60,22 @@ static volatile int g_iHasShaked = 0;
 static volatile int g_iHasConnected = 0;
 /* 连接线程结束后置 1，由 main() 循环负责重连（避免在线程里递归重连/delete 悬空指针） */
 static volatile int g_need_reconnect = 0;
+
+/* WebSocket 心跳：防止 60 秒空闲被服务端踢掉 */
+static volatile int g_hb_running = 0;
+static void heartbeat_func() {
+    while (g_hb_running) {
+        std::this_thread::sleep_for(std::chrono::seconds(20));
+        if (!g_hb_running) break;
+        if (g_iHasConnected && g_p_ws_client) {
+            try {
+                g_p_ws_client->ping(g_hdl, "");
+            } catch (...) {
+                /* 连接已失效，等 on_close 处理 */
+            }
+        }
+    }
+}
 /**
  * 处理接收到的消息
  * 
@@ -242,6 +259,11 @@ static void on_open(client* c, websocketpp::connection_hdl hdl) {
     websocket_data_t *ws_data = g_ws_data;
 
     std::cout << "Connection opened" << std::endl;
+
+    // 启动心跳线程（每 20 秒 ping 一次，防止服务端 60 秒空闲超时）
+    g_hb_running = 1;
+    std::thread(heartbeat_func).detach();
+    std::cout << "Heartbeat thread started (interval=20s)" << std::endl;
 #if 0    
      std::string hello = R"(
      {
@@ -276,6 +298,7 @@ static void on_open(client* c, websocketpp::connection_hdl hdl) {
 static void on_close(client *c, websocketpp::connection_hdl hdl) {
     g_iHasConnected = 0;
     g_iHasShaked = 0;
+    g_hb_running = 0;   // 停止心跳线程（detach 的，自己会退出）
     client::connection_ptr con = c->get_con_from_hdl(hdl);
                 
     std::cout << "Connection closed. Code: " << con->get_remote_close_code() << ", Reason: " << con->get_remote_close_reason() << "!!" << std::endl;

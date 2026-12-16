@@ -13,6 +13,9 @@
 # 可选环境变量:
 #   BUILD_OPT=-Os     # 优化级别，默认 -O2
 #   BUILD_JOBS=4      # 并行编译数，默认 nproc
+#   TC_PREFIX=...     # 交叉编译器前缀（含末尾的 '-'），
+#                     # 默认 /opt/toolchain/arm-rockchip830-linux-uclibcgnueabihf/bin/arm-rockchip830-linux-uclibcgnueabihf-
+#   SDK_ROOT=...      # SDK 根（默认取本脚本上级目录；本环境为 /home/song/samba/work/rv1106/rk-sdk/RV1106_IPC_SDK）
 #
 # 产物: ./build/sound_app  ./build/control_center
 #
@@ -23,11 +26,61 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SDK_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+# SDK 根：自动探测，可用 SDK_ROOT= 覆盖
+# 探测顺序：
+#   1. 用户显式指定的 SDK_ROOT（最高优先级）
+#   2. 脚本上级目录（xiaozhi-linux 嵌入 SDK 内的场景）
+#   3. 往上追溯 2-4 级父目录（xiaozhi-linux 在独立项目目录下，而 SDK 在相邻路径）
+#      例如：sdk 位于 ../rv1106/rk-sdk/RV1106_IPC_SDK、../../rv1106/... 等
+#   4. 几处硬编码的常见位置
+# 判断依据：目标目录下必须存在 sysdrv/source/buildroot/buildroot-2024.11.4/
+probe_sdk_root() {
+    # 2. 直接上级
+    local candidates=(
+        "$(cd "$SCRIPT_DIR/.." && pwd)"
+    )
+    # 3. 从 script_dir 往上，在每一级父目录下尝试常见相对路径
+    local dir="$SCRIPT_DIR"
+    for depth in 1 2 3 4; do
+        dir="$(dirname "$dir")"
+        for rel in "rv1106/rk-sdk/RV1106_IPC_SDK" "RK_SDK/RV1106_IPC_SDK" "RV1106_IPC_SDK" "rv1106-sdk"; do
+            candidates+=("$dir/$rel")
+        done
+    done
+    # 4. 硬编码常见位置
+    candidates+=(
+        "/home/song/samba/work/rv1106/rk-sdk/RV1106_IPC_SDK"
+        "/home/song/RV1106_IPC_SDK"
+        "/opt/RV1106_IPC_SDK"
+    )
+    local br_rel="sysdrv/source/buildroot/buildroot-2024.11.4"
+    for p in "${candidates[@]}"; do
+        if [ -d "$p/$br_rel" ]; then
+            echo "$p"
+            return 0
+        fi
+    done
+    return 1
+}
+
+if [ -n "$SDK_ROOT" ] && [ -d "$SDK_ROOT/sysdrv/source/buildroot/buildroot-2024.11.4" ]; then
+    :   # 用户显式指定，且路径有效
+elif ! SDK_ROOT="$(probe_sdk_root)"; then
+    echo "!!  无法自动定位 RV1106 SDK 根目录"
+    echo "   已扫描以下候选路径："
+    echo "     - 脚本上级目录及其父级下的常见相对路径"
+    echo "     - /home/song/samba/work/rv1106/rk-sdk/RV1106_IPC_SDK"
+    echo "     - /home/song/RV1106_IPC_SDK"
+    echo "     - /opt/RV1106_IPC_SDK"
+    echo "   请用 SDK_ROOT=/your/sdk/path ./build.sh all 显式指定"
+    exit 1
+fi
+echo "==> SDK_ROOT: $SDK_ROOT"
 
 BR_DIR="$SDK_ROOT/sysdrv/source/buildroot/buildroot-2024.11.4"
-TC_BIN="$SDK_ROOT/tools/linux/toolchain/arm-rockchip830-linux-uclibcgnueabihf/bin"
-TC_PREFIX="$TC_BIN/arm-rockchip830-linux-uclibcgnueabihf-"
+# 交叉工具链前缀：默认 /opt/toolchain/...（与 SDK 解耦，可用 TC_PREFIX 覆盖）
+TC_PREFIX="${TC_PREFIX:-/opt/toolchain/arm-rockchip830-linux-uclibcgnueabihf/bin/arm-rockchip830-linux-uclibcgnueabihf-}"
 SYSROOT="$BR_DIR/output/host/arm-buildroot-linux-uclibcgnueabihf/sysroot"
 
 OUT_DIR="$SCRIPT_DIR/build"
@@ -64,7 +117,7 @@ die()  { err "$*"; exit 1; }
 # ---------------------------------------------------------------- 环境检查
 check_env() {
     [ -x "${CXX}" ]   || die "找不到交叉编译器: ${CXX}
-   请确认 SDK 路径正确: $SDK_ROOT"
+    默认取 /opt/toolchain/arm-rockchip830-linux-uclibcgnueabihf/bin/；可用 TC_PREFIX= 覆盖"
     [ -d "$SYSROOT" ] || die "找不到 buildroot sysroot: $SYSROOT
    请先至少编译过一次 rootfs（./build.sh rootfs）"
     echo "  工具链 : ${CXX}"
